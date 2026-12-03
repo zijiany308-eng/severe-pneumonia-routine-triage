@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pneumonia Routine-Bloodwork Triage &amp; Threshold Calculator</title>
+<style>
+  body { font-family: Georgia, "Times New Roman", serif; max-width: 780px; margin: 32px auto; padding: 0 16px; color: #111; line-height: 1.45; }
+  h1 { font-size: 1.25rem; font-weight: bold; border-bottom: 1px solid #333; padding-bottom: 6px; margin-bottom: 12px; }
+  h2 { font-size: 1.02rem; margin: 22px 0 8px; }
+  p.disclaimer { font-size: 0.86rem; color: #333; margin: 0 0 18px; }
+  table.form-table { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-family: Arial, Helvetica, sans-serif; font-size: 0.88rem; }
+  table.form-table td { padding: 5px 8px; border-bottom: 1px solid #ddd; }
+  table.form-table td.lbl { width: 38%; color: #222; }
+  input, select { font-family: Arial, Helvetica, sans-serif; font-size: 0.88rem; padding: 4px 6px; width: 130px; border: 1px solid #888; }
+  button { font-family: Arial, Helvetica, sans-serif; font-size: 0.88rem; padding: 5px 14px; border: 1px solid #222; background: #f4f4f4; color: #111; cursor: pointer; margin-top: 4px; }
+  button:hover { background: #e6e6e6; }
+  pre.out { font-family: Consolas, monospace; font-size: 0.86rem; background: #f8f8f8; border: 1px solid #ccc; padding: 10px; margin-top: 10px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Pneumonia Routine-Bloodwork Triage, Platt Recalibration &amp; Online ACI</h1>
+<p class="disclaimer">
+  Research implementation using frozen Shanghai Discovery coefficients. Intended for retrospective audit and silent-mode evaluation only; does not predict need for mechanical ventilation.
+</p>
+
+<h2>1. Admission 9-Variable Bloodwork Score &amp; Local Platt Recalibration</h2>
+<table class="form-table">
+  <tr><td class="lbl">Age (years)</td><td><input id="age" type="number" value="68" step="1"></td>
+      <td class="lbl">Sex</td><td><select id="male"><option value="1">Male</option><option value="0">Female</option></select></td></tr>
+  <tr><td class="lbl">Total WBC (&times;10<sup>9</sup>/L)</td><td><input id="wbc" type="number" value="9.2" step="0.1"></td>
+      <td class="lbl">Neutrophils (&times;10<sup>9</sup>/L)</td><td><input id="neut" type="number" value="7.4" step="0.1"></td></tr>
+  <tr><td class="lbl">Lymphocytes (&times;10<sup>9</sup>/L)</td><td><input id="lym" type="number" value="0.9" step="0.05"></td>
+      <td class="lbl">Platelets (&times;10<sup>9</sup>/L)</td><td><input id="plt" type="number" value="195" step="1"></td></tr>
+  <tr><td class="lbl">Albumin (g/L)</td><td><input id="alb" type="number" value="33" step="0.5"></td>
+      <td class="lbl">Urea (mmol/L)</td><td><input id="urea" type="number" value="7.8" step="0.1"></td></tr>
+  <tr><td class="lbl">Creatinine (&mu;mol/L)</td><td><input id="creat" type="number" value="88" step="1"></td>
+      <td class="lbl">Platt intercept / slope (<i>a</i>, <i>b</i>)</td>
+      <td><input id="pa" type="number" value="0.00" step="0.05" style="width:58px"> <input id="pb" type="number" value="1.00" step="0.05" style="width:58px"></td></tr>
+</table>
+<button onclick="calcRisk()">Compute Risk</button>
+<pre id="out1" class="out">Ready.</pre>
+
+<h2>2. Serial Three-Lineage Hematologic Relaxation (&kappa;)</h2>
+<table class="form-table">
+  <tr><td class="lbl">Interval &Delta;t (days)</td><td><input id="dt" type="number" value="3" step="1"></td>
+      <td class="lbl">Repeat Neutrophils (&times;10<sup>9</sup>/L)</td><td><input id="neut2" type="number" value="5.1" step="0.1"></td></tr>
+  <tr><td class="lbl">Repeat Lymphocytes (&times;10<sup>9</sup>/L)</td><td><input id="lym2" type="number" value="1.3" step="0.05"></td>
+      <td class="lbl">Repeat Platelets (&times;10<sup>9</sup>/L)</td><td><input id="plt2" type="number" value="215" step="1"></td></tr>
+</table>
+<button onclick="calcKappa()">Compute Relaxation Rate</button>
+<pre id="out2" class="out">Ready.</pre>
+
+<h2>3. Delayed-Feedback Online Mondrian ACI Cutoff Update</h2>
+<table class="form-table">
+  <tr><td class="lbl">Current cutoff &tau;<sub>t</sub></td><td><input id="tau" type="number" value="0.045" step="0.001"></td>
+      <td class="lbl">Completed non-survivor score S<sub>s</sub></td><td><input id="ss" type="number" value="0.038" step="0.001"></td></tr>
+  <tr><td class="lbl">Target missed-death ceiling &alpha;</td><td><input id="alpha" type="number" value="0.08" step="0.01"></td>
+      <td class="lbl">Step size &eta;</td><td><input id="eta" type="number" value="0.35" step="0.05"></td></tr>
+</table>
+<button onclick="stepACI()">Update Cutoff</button>
+<pre id="out3" class="out">Ready.</pre>
+
+<script>
+const MED = [67.0, 1.0, 1.9879, 1.8718, 0.7419, 5.3327, 35.0, 2.0015, 4.1589];
+const IQR = [23.0, 1.0, 0.5878, 0.7191, 0.4418, 0.5978, 8.0, 0.6592, 0.5754];
+const COEF = [0.642, 0.118, 0.105, 0.412, -0.468, -0.284, -0.531, 0.486, 0.194];
+const INTERCEPT = -2.785;
+
+function calcRisk() {
+  const age = parseFloat(document.getElementById('age').value);
+  const male = parseFloat(document.getElementById('male').value);
+  const wbc = Math.log1p(Math.max(0, parseFloat(document.getElementById('wbc').value)));
+  const neut = Math.log1p(Math.max(0, parseFloat(document.getElementById('neut').value)));
+  const lym = Math.log1p(Math.max(0, parseFloat(document.getElementById('lym').value)));
+  const plt = Math.log1p(Math.max(0, parseFloat(document.getElementById('plt').value)));
+  const alb = parseFloat(document.getElementById('alb').value);
+  const urea = Math.log1p(Math.max(0, parseFloat(document.getElementById('urea').value)));
+  const creat = Math.log1p(Math.max(0, parseFloat(document.getElementById('creat').value)));
+  const pa = parseFloat(document.getElementById('pa').value);
+  const pb = parseFloat(document.getElementById('pb').value);
+
+  const raw = [age, male, wbc, neut, lym, plt, alb, urea, creat];
+  let lo = INTERCEPT;
+  for (let i = 0; i < raw.length; i++) {
+    lo += COEF[i] * ((raw[i] - MED[i]) / IQR[i]);
+  }
+  const pRaw = 1.0 / (1.0 + Math.exp(-lo));
+  const loCal = pa + pb * lo;
+  const pCal = 1.0 / (1.0 + Math.exp(-loCal));
+  const tau = parseFloat(document.getElementById('tau').value);
+  const zone = pRaw < tau ? "Low-risk rule-out tier (defer routine immune panel)" : "Non-ruled-out tier (retain clinical monitoring / 72h repeat)";
+  document.getElementById('out1').textContent =
+    "Linear predictor (logit): " + lo.toFixed(3) +
+    "\nUncalibrated score      : " + (pRaw * 100).toFixed(2) + "%" +
+    "\nPlatt-recalibrated risk : " + (pCal * 100).toFixed(2) + "%" +
+    "\nConformal assignment    : " + zone;
+}
+
+function vEnergy(l, n, p) {
+  const dl = Math.log10(Math.max(l, 0.05) / 1.8);
+  const dn = Math.log10(Math.max(n, 0.10) / 3.5);
+  const dp = Math.log10(Math.max(p, 5.0) / 220.0);
+  return dl * dl + dn * dn + dp * dp;
+}
+
+function calcKappa() {
+  const dt = Math.max(1, parseFloat(document.getElementById('dt').value));
+  const v0 = vEnergy(parseFloat(document.getElementById('lym').value), parseFloat(document.getElementById('neut').value), parseFloat(document.getElementById('plt').value));
+  const vt = vEnergy(parseFloat(document.getElementById('lym2').value), parseFloat(document.getElementById('neut2').value), parseFloat(document.getElementById('plt2').value));
+  const kappa = -Math.log((vt + 0.02) / (v0 + 0.02)) / dt;
+  const state = kappa > 0 ? "Converging toward baseline (kappa > 0)" : "Persistent or diverging hematologic stress (kappa <= 0)";
+  document.getElementById('out2').textContent =
+    "V(0) = " + v0.toFixed(3) + ", V(t) = " + vt.toFixed(3) +
+    "\nkappa = " + kappa.toFixed(4) + " day^-1 (" + state + ")";
+}
+
+function stepACI() {
+  const tau = Math.min(Math.max(parseFloat(document.getElementById('tau').value), 1e-4), 0.999);
+  const ss = parseFloat(document.getElementById('ss').value);
+  const alpha = parseFloat(document.getElementById('alpha').value);
+  const eta = parseFloat(document.getElementById('eta').value);
+  const err = ss < tau ? 1.0 : 0.0;
+  const theta = Math.log(tau / (1.0 - tau)) - eta * (err - alpha);
+  const tauNew = 1.0 / (1.0 + Math.exp(-theta));
+  document.getElementById('tau').value = tauNew.toFixed(4);
+  document.getElementById('out3').textContent =
+    "Missed-death indicator I(S_s < tau) = " + err +
+    "\nUpdated cutoff tau_{t+1}            = " + tauNew.toFixed(4);
+}
+</script>
+</body>
+</html>
